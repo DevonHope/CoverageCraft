@@ -37,6 +37,10 @@ see [What the numbers mean](#what-the-numbers-mean).
 - **Routers.** Place, drag and remove routers. Each has a height and a device: generic home
   routers, a ceiling access point and a mesh node are built in, and a device file built from FCC
   and ISED certification records adds real products.
+- **Antenna patterns.** A device file can say how much weaker a device sends in each direction.
+  A router with such a device has a mount (wall or upright, or ceiling) and a facing, and the
+  maps, figures, suggestions and calibration all follow them. The built-in generic devices have
+  no pattern: they send alike all round.
 - **Coverage.** A heatmap for 2.4, 5 or 6 GHz; the share of the floor at −60 dBm or better (fast)
   and −67 dBm or better (video calls), the weakest 5 % and the median.
 - **Channels.** Give each router a channel and width per band; channels are checked against the
@@ -171,13 +175,49 @@ Load it with **Device file…** or `devices.load`. EIRP is the conducted power p
 as the certification records give it; values above the usual regulatory limits (30 dBm at 2.4
 and 5 GHz, 27 dBm at 6 GHz) are capped unless `cap_eirp` is turned off.
 
+### Antenna patterns
+
+A device can carry a `pattern` for any of its bands; a band without one sends alike all round:
+
+```json
+[{"id": "example-panel", "eirp_dbm": {"5": 27},
+  "pattern": {"5": {"across": [0, -3, -10, -18, -22, -18, -10, -3],
+                    "updown": [0, -6, -15, -20, -22, -20, -15, -6]}}}]
+```
+
+Each cut is a full circle of 4 to 360 evenly spaced values in dB that starts at the device's face
+(the side away from what it is mounted on). `across` goes face, left, back, right, where left is
+the left of someone standing behind the device and looking the way it faces; `updown` goes face,
+top, back, bottom. Leave `updown` out when it is the same as `across`, as for a ceiling access
+point that sends alike all round its face. Values can be dBi or dB below the strongest, the same
+for both cuts: the two are shifted together so the largest is 0, because `eirp_dbm` is already
+the power in the strongest direction. The cuts meet at the face and at the back, so they can't
+differ there by more than 3 dB.
+
+For a device made for ceilings, these are the two *vertical* cuts of its data sheet (often called
+elevation), starting straight down; its horizontal (azimuth) cut isn't used.
+
+A router's `mount` and `facing` turn the pattern. `facing` is in degrees anticlockwise from the
+building's +x (the plan's right in the top view), seen from above, whichever side the model is looked at from:
+
+- `wall` (the default; also for a device standing upright): the face looks level, toward `facing`.
+- `ceiling`: the face looks straight down, and the top of the device points toward `facing`.
+
+Directions between the two cuts are estimated from both, by how near each they are. That is exact
+for a pattern that is the same all round the face; otherwise two cuts don't say what happens
+between them. The pattern is read along the straight path, so reflections that fill in the weak
+directions indoors aren't counted.
+
+`docs/examples/devices-made-up.json` has two made-up devices to try it with.
+
 ## What the numbers mean
 
 The signal at a point is
 
-> EIRP − path loss at 1 m − 10 · n · log10(distance) − the loss of each wall on the way
+> EIRP + antenna pattern − path loss at 1 m − 10 · n · log10(distance) − the loss of each wall on the way
 
-with n = 2.2, the path loss at 1 m from the band's centre frequency, and the distance in 3D
+with the pattern 0 dB in the device's strongest direction and less elsewhere (0 everywhere
+without one), n = 2.2, the path loss at 1 m from the band's centre frequency, and the distance in 3D
 between the router and a device held at 1 m. Each wall is counted once per crossing, exactly, from
 the plan's outlines (not from the heatmap's grid), and where two materials overlap the larger loss
 counts. Reflections, furniture, people, interference and the client's own radio aren't modelled;
@@ -201,9 +241,9 @@ Known limits:
   look straight down in model space (twist ignored; paper-space views and layouts aren't offered).
 
 Beta. Working: DXF, DWG, SolidCraft and OBJ/STL plans, viewpoints, several floors, materials,
-routers, devices, channels, the three bands, six maps and their figures, the probe, spot
+routers, devices, antenna patterns, channels, the three bands, six maps and their figures, the probe, spot
 suggestions, measured points and calibration (wall losses included), undo and redo, HTML reports,
-channel suggestions, projects, PNG export, the CLI and scripts. Not yet: antenna patterns,
+channel suggestions, projects, PNG export, the CLI and scripts. Not yet:
 openings in slabs, live scanning of networks, translations beyond English (strings go through
 `i18n::tr` already).
 See [docs/plan.md](docs/plan.md).

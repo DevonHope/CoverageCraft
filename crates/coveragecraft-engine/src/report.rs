@@ -25,8 +25,8 @@ pub struct Report {
     pub notes: Option<String>,
     /// The plan's file name (not its folder).
     pub plan: String,
-    /// Rows of name, position, height, device, power, channels.
-    pub routers: Vec<[String; 6]>,
+    /// Rows of name, position, height, device, mount, power, channels.
+    pub routers: Vec<[String; 7]>,
     /// Rows of layer or object, kind, material.
     pub materials: Vec<[String; 3]>,
     /// Label and value.
@@ -122,6 +122,7 @@ figure{margin:12px 0 24px;break-inside:avoid}figure img{max-width:100%;border:1p
             "Position (m)",
             "Height (m)",
             "Device",
+            "Mount",
             "Power (EIRP)",
             "Channels",
         ],
@@ -171,7 +172,7 @@ figure{margin:12px 0 24px;break-inside:avoid}figure img{max-width:100%;border:1p
             .map(|(k, v)| vec![k.clone(), v.clone()])
             .collect::<Vec<_>>(),
     );
-    s += "<h2>What the numbers mean</h2><p>The signal is predicted from the routers' power, the distance and the walls on the way (each crossing counted once, by its material), with a path-loss exponent for the open space between. Reflections, furniture, people, interference and the client's own radio aren't modelled, so real signal is often a few dB either side. The link rate is the most a signal allows with nothing else on the air, from the 802.11 receiver sensitivity table. Use the maps to compare placements, then check on site.</p>";
+    s += "<h2>What the numbers mean</h2><p>The signal is predicted from the routers' power (and antenna patterns, where a device has one), the distance and the walls on the way (each crossing counted once, by its material), with a path-loss exponent for the open space between. Reflections, furniture, people, interference and the client's own radio aren't modelled, so real signal is often a few dB either side. The link rate is the most a signal allows with nothing else on the air, from the 802.11 receiver sensitivity table. Use the maps to compare placements, then check on site.</p>";
     s += "</body></html>\n";
     s
 }

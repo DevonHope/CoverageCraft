@@ -8,7 +8,8 @@ how this repository applies it.
 ## This repository
 
 - `crates/coveragecraft-engine`: everything that isn't drawing. Plans (`dxf.rs`, `mesh.rs`,
-  `plan.rs`), materials (`materials.rs`), the signal model (`model.rs`), channels and link rate
+  `plan.rs`), materials (`materials.rs`), the signal model (`model.rs`), antenna patterns and
+  mounts (`antenna.rs`), channels and link rate
   (`radio.rs`), the maps (`views.rs`), spot suggestions (`placement.rs`), measured points and
   calibration (`survey.rs`), devices (`devices.rs`), the commands (`engine.rs`), PNG export
   (`picture.rs`), the HTML report (`report.rs`), viewpoints (`viewpoint.rs`), floors (`floors.rs`; the

@@ -29,3 +29,4 @@ Database.
 | Wi-Fi | A Wi-Fi Alliance trademark. Used only to say what the app plans, in descriptions. Labels say "signal", "coverage", "band". |
 | Low-E glass | A generic term for low-emissivity glass, not a brand. |
 | Router, access point, mesh node | Generic. Built-in devices are "generic"; real products come only from a device file the user loads. |
+| Antenna pattern, mount, facing | Generic, descriptive engineering words, not feature names; no register search made. |

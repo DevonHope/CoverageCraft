@@ -1269,6 +1269,11 @@ fn hostile_commands_are_refused() {
         ("router.add", json!({"at": [f64::MAX, 0]})),
         ("router.add", json!({"at": [0, 0], "eirp_dbm": 999})),
         ("router.add", json!({"at": [0, 0], "device": "nope"})),
+        ("router.add", json!({"at": [0, 0], "mount": "floor"})),
+        ("router.add", json!({"at": [0, 0], "mount": 1})),
+        ("router.add", json!({"at": [0, 0], "facing": 361})),
+        ("router.add", json!({"at": [0, 0], "facing": "north"})),
+        ("router.suggest", json!({"mount": "floor"})),
         ("router.move", json!({"id": 99, "at": [0, 0]})),
         ("settings.set", json!({"band": "60"})),
         ("settings.set", json!({"grid_step": 0})),
@@ -1331,6 +1336,32 @@ fn hostile_commands_are_refused() {
         }
         let _ = e.execute("coverage.compute", &json!({}));
     }
+    // Bad patterns are refused, and the devices stay as they were.
+    let before = run(&mut e, "devices.list", json!({}));
+    let long = format!(r#"{{"5": {{"across": [{}0]}}}}"#, "0,".repeat(360));
+    for pattern in [
+        r#"{"5": {"across": []}}"#,
+        r#"{"5": {"across": [0, 0, 0]}}"#,
+        r#"{"5": {"across": [0, 1e999, 0, 0]}}"#,
+        r#"{"5": {"across": [0, NaN, 0, 0]}}"#,
+        r#"{"5": {"across": [0, -1e300, 0, 0]}}"#,
+        r#"{"5": {"across": [0, null, 0, 0]}}"#,
+        r#"{"5": {"across": [0, 0, 0, 0], "updown": [-9, 0, 0, 0]}}"#,
+        r#"{"5": {"updown": [0, 0, 0, 0]}}"#,
+        r#"{"60": {"across": [0, 0, 0, 0]}}"#,
+        r#"[0, 0, 0, 0]"#,
+        long.as_str(),
+    ] {
+        let path = dir.join("devices.json");
+        let text = format!(r#"[{{"id": "x", "eirp_dbm": {{"5": 20}}, "pattern": {pattern}}}]"#);
+        std::fs::write(&path, text).unwrap();
+        assert!(
+            e.execute("devices.load", &json!({"path": path.to_string_lossy()}))
+                .is_err(),
+            "{pattern}"
+        );
+    }
+    assert_eq!(before, run(&mut e, "devices.list", json!({})));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1744,4 +1775,180 @@ fn channels_are_suggested_across_floors() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The made-up devices with patterns in the docs.
+fn example_devices() -> String {
+    format!(
+        "{}/../../docs/examples/devices-made-up.json",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+fn heard(e: &mut Engine, at: [f64; 2]) -> f64 {
+    run(e, "coverage.at", json!({"at": at}))["bands"]["5"]["rssi_dbm"]
+        .as_f64()
+        .unwrap()
+}
+
+/// What a pattern takes off follows the mount and the facing, in the plan and from a side; an
+/// undo step, a project and a suggested spot keep them.
+#[test]
+fn antenna_patterns_follow_the_mount() {
+    let dir = std::env::temp_dir().join(format!("coveragecraft-antenna-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("room.obj");
+    std::fs::write(&path, solidcraft_obj()).unwrap();
+    let mut e = Engine::new();
+    run(
+        &mut e,
+        "plan.open",
+        json!({"path": path.to_string_lossy(), "slice_height": 1000}),
+    );
+    run(&mut e, "devices.load", json!({"path": example_devices()}));
+    let listed = run(&mut e, "devices.list", json!({}));
+    let list = listed.as_array().unwrap();
+    let device = |id: &str| list.iter().find(|d| d["id"] == id).unwrap();
+    assert_eq!(device("example-ceiling")["pattern"], json!(["2.4", "5"]));
+    assert_eq!(device("example-panel")["pattern"], json!(["5"]));
+    assert_eq!(device("generic-ceiling-ap")["pattern"], json!([]));
+
+    // At the receiver's height, 0.5 m to each side, with no wall between.
+    run(
+        &mut e,
+        "router.add",
+        json!({"at": [1400, 1500], "height": 1000, "device": "example-panel"}),
+    );
+    let router = run(&mut e, "router.list", json!({}))[0].clone();
+    assert_eq!(
+        (&router["mount"], &router["facing"]),
+        (&json!("wall"), &json!(0.0))
+    );
+    let (east, west) = ([1900.0, 1500.0], [900.0, 1500.0]);
+    let (front, back) = (heard(&mut e, east), heard(&mut e, west));
+    assert!((front - back - 22.0).abs() < 0.11, "{front} {back}");
+    run(&mut e, "router.set", json!({"id": 1, "facing": 180}));
+    assert_eq!(heard(&mut e, west), front);
+    assert_eq!(heard(&mut e, east), back);
+    // Turning it is one undo step however many values it passes.
+    run(&mut e, "router.set", json!({"id": 1, "facing": 190}));
+    run(&mut e, "edit.undo", json!({}));
+    assert_eq!(
+        run(&mut e, "router.list", json!({}))[0]["facing"],
+        json!(0.0)
+    );
+    // A device with no pattern sends alike whatever its mount.
+    run(
+        &mut e,
+        "router.set",
+        json!({"id": 1, "device": "generic-router"}),
+    );
+    let plain = heard(&mut e, east);
+    run(
+        &mut e,
+        "router.set",
+        json!({"id": 1, "mount": "ceiling", "facing": 45}),
+    );
+    assert_eq!(heard(&mut e, east), plain);
+    assert_eq!(heard(&mut e, west), plain);
+
+    // On a ceiling the strongest signal is straight down: level with it, 6 dB less at the same
+    // distance, and 20 dB less above it. Seen from the front, x is across and z is up.
+    run(
+        &mut e,
+        "router.set",
+        json!({"id": 1, "device": "example-ceiling", "height": 1300}),
+    );
+    run(
+        &mut e,
+        "settings.set",
+        json!({"viewpoint": "front", "slice_height": -1500}),
+    );
+    let below = heard(&mut e, [1400.0, 800.0]);
+    let level = heard(&mut e, [1900.0, 1300.0]);
+    let above = heard(&mut e, [1400.0, 1800.0]);
+    assert!((below - level - 6.0).abs() < 0.11, "{below} {level}");
+    assert!((below - above - 20.0).abs() < 0.11, "{below} {above}");
+
+    run(
+        &mut e,
+        "settings.set",
+        json!({"viewpoint": "top", "slice_height": 1000}),
+    );
+    let spot = run(
+        &mut e,
+        "router.suggest",
+        json!({"device": "example-ceiling", "height": 2400, "mount": "ceiling", "facing": 30, "add": true}),
+    );
+    assert_eq!(spot["spots"].as_array().map(Vec::len), Some(1), "{spot}");
+    let project = dir.join("p.coveragecraft");
+    run(
+        &mut e,
+        "project.save",
+        json!({"path": project.to_string_lossy()}),
+    );
+    let mut again = Engine::new();
+    run(
+        &mut again,
+        "project.open",
+        json!({"path": project.to_string_lossy()}),
+    );
+    let routers = run(&mut again, "router.list", json!({}));
+    for (i, facing) in [(0, 45.0), (1, 30.0)] {
+        assert_eq!(routers[i]["mount"], "ceiling", "{routers}");
+        assert_eq!(routers[i]["facing"], json!(facing), "{routers}");
+    }
+    assert_eq!(
+        run(&mut e, "coverage.compute", json!({})),
+        run(&mut again, "coverage.compute", json!({}))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Points made by a model with a patterned router give its exponent and offset back: the pattern
+/// isn't mistaken for either.
+#[test]
+fn calibration_allows_for_the_pattern() {
+    let setup = |e: &mut Engine| {
+        run(
+            e,
+            "plan.open",
+            json!({"path": fixture("cadcraft-apartment.dxf")}),
+        );
+        run(e, "devices.load", json!({"path": example_devices()}));
+        run(
+            e,
+            "router.add",
+            json!({"at": [2500, 2500], "height": 2400, "device": "example-panel", "facing": 40, "name": "Hall"}),
+        );
+    };
+    let mut truth = Engine::new();
+    setup(&mut truth);
+    run(
+        &mut truth,
+        "settings.set",
+        json!({"exponent": 3.0, "offset_db": {"5": -4}}),
+    );
+    let mut e = Engine::new();
+    setup(&mut e);
+    for x in (1000..12000).step_by(1500) {
+        for y in (1000..8000).step_by(1500) {
+            let v = heard(&mut truth, [f64::from(x), f64::from(y)]);
+            run(
+                &mut e,
+                "survey.add",
+                json!({"at": [x, y], "band": "5", "rssi_dbm": v, "router": "Hall"}),
+            );
+        }
+    }
+    let fit = run(&mut e, "survey.calibrate", json!({"walls": false}));
+    assert!(
+        (fit["exponent"].as_f64().unwrap() - 3.0).abs() < 0.05,
+        "{fit}"
+    );
+    assert!(
+        (fit["offset_db"]["5"].as_f64().unwrap() + 4.0).abs() < 0.3,
+        "{fit}"
+    );
+    assert!(fit["after"]["5"]["rms_db"].as_f64().unwrap() < 0.2, "{fit}");
 }

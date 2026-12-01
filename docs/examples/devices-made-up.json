@@ -1,0 +1,22 @@
+[
+  {
+    "id": "example-ceiling",
+    "name": "Example ceiling access point (made up)",
+    "eirp_dbm": {"2.4": 23, "5": 26},
+    "pattern": {
+      "2.4": {"across": [0, -1, -3, -8, -14, -8, -3, -1]},
+      "5": {"across": [0, -2, -6, -12, -20, -12, -6, -2]}
+    }
+  },
+  {
+    "id": "example-panel",
+    "name": "Example wall panel (made up)",
+    "eirp_dbm": {"5": 27},
+    "pattern": {
+      "5": {
+        "across": [0, -3, -10, -18, -22, -18, -10, -3],
+        "updown": [0, -6, -15, -20, -22, -20, -15, -6]
+      }
+    }
+  }
+]

@@ -1,8 +1,12 @@
 //! Routers and access points a router can name: a few generic ones, and those of a device file
-//! (a JSON list of `{id, name?, eirp_dbm: {"2.4", "5", "6": dBm}}`, other keys ignored), such as
+//! (a JSON list of `{id, name?, eirp_dbm: {"2.4", "5", "6": dBm}, pattern?: {"2.4", "5", "6":
+//! {across, updown?}}}`, other keys ignored; patterns as in [`crate::antenna`]), such as
 //! one built from FCC and ISED certification records. No maker's product ships in the app: their
-//! names and figures come from the user's own file.
+//! names and figures come from the user's own file. The generic devices have no pattern.
 
+use std::sync::Arc;
+
+use crate::antenna::{Pattern, Patterns};
 use crate::materials::Band;
 
 /// A device a router can be.
@@ -12,6 +16,8 @@ pub struct Device {
     pub name: String,
     /// EIRP per band before the cap (dBm); `None` where it has no radio.
     pub eirp_dbm: [Option<f64>; 3],
+    /// Its antenna pattern per band; `None` sends alike all round in every band.
+    pub patterns: Option<Arc<Patterns>>,
     /// Whether it came from the device file.
     pub from_file: bool,
 }
@@ -29,6 +35,7 @@ pub fn generic() -> Vec<Device> {
         id: id.into(),
         name: name.into(),
         eirp_dbm: eirp,
+        patterns: None,
         from_file: false,
     };
     vec![
@@ -61,6 +68,15 @@ struct FileDevice {
     #[serde(default)]
     name: Option<String>,
     eirp_dbm: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    pattern: Option<std::collections::BTreeMap<String, FilePattern>>,
+}
+
+#[derive(serde::Deserialize)]
+struct FilePattern {
+    across: Vec<f64>,
+    #[serde(default)]
+    updown: Option<Vec<f64>>,
 }
 
 /// The devices of the file at `path`, then the generic ones whose ids it doesn't use.
@@ -75,7 +91,7 @@ pub fn load(path: Option<&str>) -> Result<Vec<Device>, String> {
         }
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
         let list: Vec<FileDevice> = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("{path}: a device file is a JSON list of {{id, name?, eirp_dbm: {{\"2.4\", \"5\", \"6\": dBm}}}}: {e}"))?;
+            .map_err(|e| format!("{path}: a device file is a JSON list of {{id, name?, eirp_dbm: {{\"2.4\", \"5\", \"6\": dBm}}, pattern?: {{band: {{across: [dB], updown?: [dB]}}}}}}: {e}"))?;
         if list.len() > MAX_FILE_DEVICES {
             return Err(format!("{path}: at most {MAX_FILE_DEVICES} devices"));
         }
@@ -104,6 +120,24 @@ pub fn load(path: Option<&str>) -> Result<Vec<Device>, String> {
                     }
                 }
             }
+            let mut patterns: Patterns = [None, None, None];
+            for (band, p) in d.pattern.into_iter().flatten() {
+                let slot = Band::ALL
+                    .into_iter()
+                    .find(|b| b.name() == band.as_str())
+                    .and_then(|b| patterns.get_mut(b.index()))
+                    .ok_or_else(|| {
+                        format!("{path}: `{id}` needs pattern keys \"2.4\", \"5\", \"6\"")
+                    })?;
+                *slot = Some(
+                    Pattern::new(p.across, p.updown)
+                        .map_err(|e| format!("{path}: `{id}`, {band} GHz: {e}"))?,
+                );
+            }
+            let patterns = patterns
+                .iter()
+                .any(Option::is_some)
+                .then(|| Arc::new(patterns));
             let name = d
                 .name
                 .filter(|n| !n.trim().is_empty() && n.chars().count() <= 256)
@@ -112,6 +146,7 @@ pub fn load(path: Option<&str>) -> Result<Vec<Device>, String> {
                 id,
                 name,
                 eirp_dbm: eirp,
+                patterns,
                 from_file: true,
             });
         }
