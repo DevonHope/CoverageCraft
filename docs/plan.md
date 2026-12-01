@@ -25,8 +25,10 @@ names the plan it was made from, the layer and object materials, the routers and
 
 A multi-wall indoor model, the one validated in the SolidCraft prototype:
 
-    RSSI = EIRP − FSPL(1 m, f) − 10 · n · log10(d) − Σ wall losses
+    RSSI = EIRP + G(direction) − FSPL(1 m, f) − 10 · n · log10(d) − Σ wall losses
 
+- G is the device's antenna pattern toward the receiver, as mounted: 0 dB in its strongest
+  direction, less elsewhere, and 0 everywhere without a pattern.
 - Walls are regions of the plan. Each wall a straight path crosses adds its material's loss
   once; walls of one material that meet count once; overlaps take the larger loss.
 - A wall with no material is guessed by its thickness where the path crosses it: under 140 mm
@@ -54,13 +56,13 @@ Outputs: a heatmap, the share of the floor at −60 dBm or better and at −67 d
   slabs, signals crossing them along the straight path); calibration of wall losses (materials
   fitted per band where enough points are measured through them, shown before it is applied);
   channel suggestions (each router's channel picked to keep same-channel routers apart on every
-  floor, widths kept, shown before it is applied).
+  floor, widths kept, shown before it is applied); antenna patterns (a device file can carry
+  them per band, turned by each router's wall or ceiling mount and facing).
 
 ## After the beta
 
-1. **Antenna patterns.** A device file can carry a pattern; ceiling and wall mounts differ.
-2. **Openings in slabs.** Stairwells and shafts as regions of a floor with no slab.
-3. **Site survey** (needs a decision from the Craft maintainers): measure networks around you
+1. **Openings in slabs.** Stairwells and shafts as regions of a floor with no slab.
+2. **Site survey** (needs a decision from the Craft maintainers): measure networks around you
    on the computer running CoverageCraft, click by click or while walking. It needs OS network
    access, which the other Craft apps don't use.
 

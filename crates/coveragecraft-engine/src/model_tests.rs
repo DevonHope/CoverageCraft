@@ -22,6 +22,7 @@ fn emitter(at: [f64; 2], eirp: f64) -> Emitter {
         at,
         height: 1000.0,
         eirp_dbm: [Some(eirp); 3],
+        antenna: None,
     }
 }
 

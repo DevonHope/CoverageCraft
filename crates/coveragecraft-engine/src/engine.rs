@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::antenna::{Antenna, Mount};
 use crate::channels;
 use crate::devices::{self, Device, EIRP_CAP_DBM};
 use crate::dxf::read_dxf;
@@ -68,6 +69,10 @@ pub struct Router {
     /// Height above the floor (mm).
     pub height: f64,
     pub power: Power,
+    /// How it is mounted, and which way it faces: degrees anticlockwise from the building's +x,
+    /// seen from above (its top, on a ceiling). They matter where its device has a pattern.
+    pub mount: Mount,
+    pub facing: f64,
     /// Its channel in each band (2.4, 5, 6 GHz); `None` where it isn't set.
     pub channels: [Option<Channel>; 3],
     /// The floor it is on (by index).
@@ -278,7 +283,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "devices.load",
-        "{path} → load a device file (a JSON list of {id, name?, eirp_dbm}); null path unloads it",
+        "{path} → load a device file (a JSON list of {id, name?, eirp_dbm, pattern?: {band: {across: [dB], updown?: [dB]}}}: each cut a full circle of 4-360 evenly spaced values from the face, across by the left, updown by the top); null path unloads it",
     ),
     (
         "export.png",
@@ -314,18 +319,18 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "router.add",
-        "{at: [x, y], height?, name?, device? | eirp_dbm?: dBm | {\"2.4\",\"5\",\"6\"}, channels?: {\"2.4\": 6, \"5\": {channel: 36, width: 80}, ...} (a bare number is 20 MHz; no width: 20 MHz on 2.4, 80 on 5 and 6)} → {id}",
+        "{at: [x, y], height?, name?, mount?: wall|ceiling, facing?: -360 to 360 (degrees anticlockwise from +x seen from above: the face on a wall, the top on a ceiling), device? | eirp_dbm?: dBm | {\"2.4\",\"5\",\"6\"}, channels?: {\"2.4\": 6, \"5\": {channel: 36, width: 80}, ...} (a bare number is 20 MHz; no width: 20 MHz on 2.4, 80 on 5 and 6)} → {id}",
     ),
     ("router.list", "{} → the routers"),
     (
         "router.suggest",
-        "{count?: 1-8, device? | eirp_dbm?, height?, channels?, add?: bool} → spots for more routers in the shown band, each raising the floor at −67 dBm or better the most; add: place them",
+        "{count?: 1-8, device? | eirp_dbm?, height?, mount?, facing?, channels?, add?: bool} → spots for more routers in the shown band, each raising the floor at −67 dBm or better the most; add: place them",
     ),
     ("router.move", "{id, at: [x, y]}"),
     ("router.remove", "{id}"),
     (
         "router.set",
-        "{id, name?, height?, device? | eirp_dbm?, channels?: {band: channel | {channel, width} | null}}",
+        "{id, name?, height?, mount?, facing?, device? | eirp_dbm?, channels?: {band: channel | {channel, width} | null}}",
     ),
     (
         "survey.add",
@@ -388,6 +393,19 @@ fn ranged(command: &str, p: &Value, key: &str, lo: f64, hi: f64) -> Result<Optio
             )),
         },
     }
+}
+
+/// `mount` and `facing`, where they are given.
+fn mount_params(command: &str, p: &Value) -> Result<(Option<Mount>, Option<f64>)> {
+    let mount = match p.get("mount") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(Mount::parse)
+                .ok_or_else(|| bad(command, "`mount` is wall or ceiling"))?,
+        ),
+    };
+    Ok((mount, ranged(command, p, "facing", -360.0, 360.0)?))
 }
 
 fn eirp_param(command: &str, v: &Value) -> Result<[Option<f64>; 3]> {
@@ -696,7 +714,7 @@ impl Engine {
             "devices.list" => Ok(json!(
                 self.devices
                     .iter()
-                    .map(|d| json!({"id": d.id, "name": d.name, "eirp_dbm": band_map(&d.eirp_dbm), "source": if d.from_file { "file" } else { "generic" }}))
+                    .map(|d| json!({"id": d.id, "name": d.name, "eirp_dbm": band_map(&d.eirp_dbm), "pattern": Band::ALL.iter().filter(|b| d.patterns.as_ref().is_some_and(|p| p.get(b.index()).is_some_and(Option::is_some))).map(|b| b.name()).collect::<Vec<_>>(), "source": if d.from_file { "file" } else { "generic" }}))
                     .collect::<Vec<_>>()
             )),
             "export.png" => self.export_png(command, p),
@@ -1395,6 +1413,7 @@ impl Engine {
                     .unwrap_or_default(),
             )
         });
+        let (mount, facing) = mount_params(command, p)?;
         let id = self.next_router;
         self.next_router += 1;
         let name = p
@@ -1411,6 +1430,8 @@ impl Engine {
             at,
             height,
             power,
+            mount: mount.unwrap_or_default(),
+            facing: facing.unwrap_or(0.0),
             channels,
             floor,
         });
@@ -1441,6 +1462,7 @@ impl Engine {
             None | Some(Value::Null) => [None; 3],
             Some(v) => channels_param(command, v, [None; 3])?,
         };
+        let (mount, facing) = mount_params(command, p)?;
         let add = p.get("add").and_then(Value::as_bool).unwrap_or(false);
         let probe = Router {
             floor: self.active,
@@ -1449,6 +1471,8 @@ impl Engine {
             at: [0.0, 0.0],
             height,
             power: power.clone(),
+            mount: mount.unwrap_or_default(),
+            facing: facing.unwrap_or(0.0),
             channels,
         };
         let band = self.settings.band;
@@ -1461,6 +1485,7 @@ impl Engine {
                 self.elevation(self.active) + height
             },
             eirp_dbm: self.eirp(&probe),
+            antenna: self.antenna(&probe),
         };
         if template.eirp(band).is_none() {
             return Err(bad(
@@ -1492,7 +1517,7 @@ impl Engine {
             let at = [s.at[0].round(), s.at[1].round()];
             let mut row = json!({"at": at, "pct_at_least_67": s.pct_at_least_67});
             if add {
-                let mut params = json!({"at": at, "height": height, "name": format!("Suggested {}", i + 1), "channels": channels_json(&channels)});
+                let mut params = json!({"at": at, "height": height, "name": format!("Suggested {}", i + 1), "mount": probe.mount.id(), "facing": probe.facing, "channels": channels_json(&channels)});
                 match &power {
                     Power::Device(id) => params["device"] = json!(id),
                     Power::Eirp(e) => params["eirp_dbm"] = band_map(e),
@@ -1738,6 +1763,7 @@ impl Engine {
         let i = self.router(command, p)?;
         let height = ranged(command, p, "height", -MAX_COORD, MAX_COORD)?;
         let power = self.power(command, p)?;
+        let (mount, facing) = mount_params(command, p)?;
         let floor = self.floor_index(command, p, "floor")?;
         let channels = match (p.get("channels"), self.routers.get(i)) {
             (Some(v), Some(r)) if !v.is_null() => Some(channels_param(command, v, r.channels)?),
@@ -1754,6 +1780,12 @@ impl Engine {
             }
             if let Some(power) = power {
                 r.power = power;
+            }
+            if let Some(m) = mount {
+                r.mount = m;
+            }
+            if let Some(f) = facing {
+                r.facing = f;
             }
             if let Some(name) = name {
                 r.name = name;
@@ -1785,7 +1817,7 @@ impl Engine {
             Power::Device(id) => (Some(id.clone()), self.eirp(r)),
             Power::Eirp(e) => (None, self.cap(*e)),
         };
-        json!({"id": r.id, "name": r.name, "at": r.at, "height": r.height, "device": device, "eirp_dbm": band_map(&eirp), "channels": channels_json(&r.channels), "floor": r.floor})
+        json!({"id": r.id, "name": r.name, "at": r.at, "height": r.height, "device": device, "eirp_dbm": band_map(&eirp), "mount": r.mount.id(), "facing": r.facing, "channels": channels_json(&r.channels), "floor": r.floor})
     }
 
     fn cap(&self, eirp: [Option<f64>; 3]) -> [Option<f64>; 3] {
@@ -1796,6 +1828,31 @@ impl Engine {
             }
         }
         e
+    }
+
+    /// The device a router is, unless its power is typed (or its device isn't loaded).
+    fn device(&self, r: &Router) -> Option<&Device> {
+        match &r.power {
+            Power::Device(id) => self.devices.iter().find(|d| d.id == *id),
+            Power::Eirp(_) => None,
+        }
+    }
+
+    /// Whether a router's device has an antenna pattern, so its mount and facing matter.
+    pub fn has_pattern(&self, r: &Router) -> bool {
+        self.device(r).is_some_and(|d| d.patterns.is_some())
+    }
+
+    /// A router's pattern as it is mounted, in the shown view's coordinates (as its position is).
+    fn antenna(&self, r: &Router) -> Option<Antenna> {
+        let patterns = self.device(r)?.patterns.clone()?;
+        let view = if self.side_view() {
+            self.plan_view().and_then(|v| v.basis)
+        } else {
+            None
+        };
+        let view = view.unwrap_or(Basis::TOP);
+        Some(Antenna::mounted(patterns, r.mount, r.facing, &view))
     }
 
     /// A router's EIRP per band, after the cap.
@@ -1988,6 +2045,7 @@ impl Engine {
                 } else {
                     self.eirp(r)
                 },
+                antenna: self.antenna(r),
             })
             .collect()
     }
@@ -2360,7 +2418,7 @@ impl Engine {
             })
             .collect();
         let m = |mm: f64| format!("{:.2}", mm / 1000.0);
-        let routers: Vec<[String; 6]> = self
+        let routers: Vec<[String; 7]> = self
             .routers
             .iter()
             .map(|r| {
@@ -2385,6 +2443,11 @@ impl Engine {
                     format!("{}, {}", m(r.at[0]), m(r.at[1])),
                     m(r.height),
                     device,
+                    if self.has_pattern(r) {
+                        format!("{}, facing {:.0}°", r.mount.label(), r.facing)
+                    } else {
+                        "Sends alike all round".to_string()
+                    },
                     per_band(&|b| {
                         eirp.get(b.index())
                             .copied()
@@ -2674,7 +2737,9 @@ impl Engine {
                     .max_by(|a, b| a.0.total_cmp(&b.0)),
             };
             let Some((predicted, e)) = pick else { continue };
-            let Some(eirp) = e.eirp(pt.band) else {
+            let to = [pt.at[0], pt.at[1], model.client_height];
+            // What it sends toward the point, as the prediction counts it.
+            let Some(eirp) = e.eirp_toward(pt.band, to) else {
                 continue;
             };
             let dz = e.height - model.client_height;
@@ -2682,10 +2747,7 @@ impl Engine {
                 .sqrt()
                 / 1000.0)
                 .max(model::MIN_DISTANCE_M);
-            let (from, to) = (
-                [e.at[0], e.at[1], e.height],
-                [pt.at[0], pt.at[1], model.client_height],
-            );
+            let from = [e.at[0], e.at[1], e.height];
             let rest = pt.rssi_dbm - eirp
                 + model::fspl_1m(pt.band)
                 + walls.loss(from, to, pt.band, &mut scratch);
@@ -2960,7 +3022,7 @@ impl Engine {
             "active": self.active,
             "routers": self.routers.iter().map(|r| {
                 let power = match &r.power { Power::Device(id) => json!({"device": id}), Power::Eirp(e) => json!({"eirp_dbm": band_map(e)}) };
-                json!({"name": r.name, "at": r.at, "height": r.height, "power": power, "channels": channels_json(&r.channels), "floor": r.floor})
+                json!({"name": r.name, "at": r.at, "height": r.height, "power": power, "mount": r.mount.id(), "facing": r.facing, "channels": channels_json(&r.channels), "floor": r.floor})
             }).collect::<Vec<_>>(),
             "settings": self.settings_json(),
             "devices_file": self.devices_file,
@@ -3041,7 +3103,7 @@ impl Engine {
             .into_iter()
             .flatten()
         {
-            let mut params = json!({"at": r.get("at"), "height": r.get("height"), "name": r.get("name"), "channels": r.get("channels"), "floor": r.get("floor")});
+            let mut params = json!({"at": r.get("at"), "height": r.get("height"), "name": r.get("name"), "mount": r.get("mount"), "facing": r.get("facing"), "channels": r.get("channels"), "floor": r.get("floor")});
             if let Some(power) = r.get("power").and_then(Value::as_object) {
                 for (k, v) in power {
                     params[k] = v.clone();
@@ -3140,7 +3202,7 @@ fn group_key(command: &str, p: &Value) -> Option<String> {
     let id = p.get("id").unwrap_or(&Value::Null);
     match (command, keys.as_slice()) {
         ("router.move", _) => Some(format!("move:{id}")),
-        ("router.set", ["height", "id"] | ["id", "name"]) => {
+        ("router.set", ["height", "id"] | ["facing", "id"] | ["id", "name"]) => {
             Some(format!("set:{id}:{}", keys.join(",")))
         }
         ("settings.set", ["slice_height"]) => Some("cut".into()),

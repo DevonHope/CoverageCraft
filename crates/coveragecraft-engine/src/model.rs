@@ -2,8 +2,10 @@
 //!
 //! The received signal at a point is
 //!
-//! `RSSI = EIRP − FSPL(1 m, f) − 10·n·log10(d) − Σ losses`
+//! `RSSI = EIRP + G(direction) − FSPL(1 m, f) − 10·n·log10(d) − Σ losses`
 //!
+//! - `G` is the antenna's gain toward the receiver relative to its strongest direction, which
+//!   the EIRP is for ([`crate::antenna`]): 0 or less, and 0 without a pattern.
 //! - `FSPL(1 m, f) = 20·log10(f MHz) − 27.55` is the free-space loss over the first metre.
 //! - `n` is the path-loss exponent (2 in free space; about 2.2 indoors with furniture).
 //! - `d` is the 3D distance in metres from the emitter to the receiver, at least
@@ -15,8 +17,9 @@
 //! The walls are the regions a horizontal plane cuts out of the model's bodies, read exactly and
 //! followed to within [`FLATTEN_MM`]. The path is the straight line between the emitter and the
 //! receiver seen from above: the model has one slice, so a wall counts the same at every height.
-//! There are no reflections, no antenna patterns, and only the downlink is predicted.
+//! There are no reflections, and only the downlink is predicted.
 
+use crate::antenna::Antenna;
 use crate::materials::{Band, RfLoss};
 
 /// How closely the walls' curved outlines are followed, in mm.
@@ -539,11 +542,26 @@ pub struct Emitter {
     pub height: f64,
     /// EIRP in dBm at 2.4, 5 and 6 GHz; `None` where it has no radio.
     pub eirp_dbm: [Option<f64>; 3],
+    /// Its antenna pattern as mounted; `None` sends alike all round.
+    pub antenna: Option<Antenna>,
 }
 
 impl Emitter {
     pub fn eirp(&self, band: Band) -> Option<f64> {
         self.eirp_dbm.get(band.index()).copied().flatten()
+    }
+
+    /// What it sends toward `to` (x, y, z in mm) in `band`: its EIRP, less what its pattern
+    /// takes off in that direction (dBm).
+    pub fn eirp_toward(&self, band: Band, to: [f64; 3]) -> Option<f64> {
+        let eirp = self.eirp(band)?;
+        Some(match &self.antenna {
+            Some(a) => {
+                let d = [to[0] - self.at[0], to[1] - self.at[1], to[2] - self.height];
+                eirp + a.gain(band, d)
+            }
+            None => eirp,
+        })
     }
 }
 
@@ -730,7 +748,7 @@ pub fn signal_at(
     p: [f64; 2],
     scratch: &mut Scratch,
 ) -> Option<f64> {
-    let eirp = e.eirp(band)?;
+    let eirp = e.eirp_toward(band, [p[0], p[1], model.client_height])?;
     let dz = e.height - model.client_height;
     let d = ((p[0] - e.at[0]).powi(2) + (p[1] - e.at[1]).powi(2) + dz * dz).sqrt() / 1000.0;
     Some(

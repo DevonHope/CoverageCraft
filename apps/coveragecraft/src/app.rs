@@ -2,6 +2,7 @@
 //! materials on the left, the routers and the coverage figures on the right. Every change goes
 //! through an engine command, so the CLI can do anything the window does.
 
+use coveragecraft_engine::antenna::Mount;
 use coveragecraft_engine::materials::{Band, RF_PRESETS};
 use coveragecraft_engine::radio::{self, View as Map};
 use coveragecraft_engine::{Engine, Power};
@@ -461,6 +462,8 @@ impl App {
         let mut params = json!({"add": true});
         if let Some(r) = like {
             params["height"] = json!(r.height);
+            params["mount"] = json!(r.mount.id());
+            params["facing"] = json!(r.facing);
             match &r.power {
                 Power::Device(id) => params["device"] = json!(id),
                 Power::Eirp(_) => {
@@ -684,6 +687,42 @@ impl App {
                     commands.push(("router.set", json!({"id": r.id, "height": h})));
                 }
             });
+            // How it is mounted, where that changes what its device sends each way.
+            if self.engine.has_pattern(r) {
+                ui.horizontal(|ui| {
+                    ui.label(tr("Mount"));
+                    egui::ComboBox::from_id_salt(format!("mount {}", r.id))
+                        .selected_text(tr(r.mount.label()))
+                        .show_ui(ui, |ui| {
+                            for m in Mount::ALL {
+                                if ui.selectable_label(m == r.mount, tr(m.label())).clicked()
+                                    && m != r.mount
+                                {
+                                    commands.push((
+                                        "router.set",
+                                        json!({"id": r.id, "mount": m.id()}),
+                                    ));
+                                }
+                            }
+                        });
+                    let label = ui.label(tr("Facing"));
+                    let mut facing = r.facing;
+                    let resp = ui
+                        .add(
+                            egui::DragValue::new(&mut facing)
+                                .range(-360.0..=360.0)
+                                .suffix("°")
+                                .speed(1.0),
+                        )
+                        .labelled_by(label.id)
+                        .on_hover_text(tr(
+                            "Degrees anticlockwise from the building's +x (the plan's right in the top view), seen from above: where the face looks on a wall, where the top points on a ceiling",
+                        ));
+                    if resp.changed() {
+                        commands.push(("router.set", json!({"id": r.id, "facing": facing})));
+                    }
+                });
+            }
             // The channel in the shown band: its number and width; the engine refuses a pair
             // the band's channel plan doesn't have.
             let band = self.engine.settings().band;
